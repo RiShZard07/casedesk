@@ -1,6 +1,8 @@
 import java.io.Closeable;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -50,11 +52,10 @@ public class Journal implements Closeable {
     public static List<Event> read(Path path) throws IOException {
         List<Event> events = new ArrayList<>();
         if (!Files.exists(path)) return events;
-        String text = Files.readString(path, StandardCharsets.UTF_8);
+        String text = completeLines(Files.readAllBytes(path));
         int lineNumber = 0, start = 0;
         while (start < text.length()) {
             int end = text.indexOf('\n', start);
-            if (end < 0) break; // unterminated tail: the append was interrupted, so the event never took effect
             lineNumber++;
             String line = text.substring(start, end);
             start = end + 1;
@@ -63,6 +64,24 @@ public class Journal implements Closeable {
             catch (RuntimeException e) { throw new IOException("journal line " + lineNumber + " is malformed: " + e.getMessage()); }
         }
         return events;
+    }
+
+    /**
+     * Decodes everything up to and including the last newline, and drops whatever follows it.
+     * The cut happens on bytes, before decoding, because a crash can interrupt an append in the
+     * middle of a multi-byte UTF-8 character; decoding the whole file first would reject that
+     * torn tail as malformed input and the server would refuse to start. A newline byte never
+     * occurs inside a multi-byte sequence, so cutting there cannot split a character of a
+     * complete line. The complete part is still decoded strictly, so invalid bytes in an earlier
+     * line fail startup like any other corrupt line.
+     */
+    static String completeLines(byte[] bytes) throws IOException {
+        int complete = 0;
+        for (int i = bytes.length - 1; i >= 0; i--) {
+            if (bytes[i] == '\n') { complete = i + 1; break; }
+        }
+        try { return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, complete)).toString(); }
+        catch (CharacterCodingException e) { throw new IOException("journal contains invalid UTF-8 before the final line"); }
     }
 
     /** Atomically replaces the journal with the given events: write a temp file, fsync it, then rename over the original. */

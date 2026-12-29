@@ -73,6 +73,22 @@ public final class CaseDeskTest {
             try(var s=CaseDesk.Store.open(j)){check(s.snapshot().size()==1);check(s.create("b","after crash",4).id()==2);}catch(IOException e){throw new RuntimeException(e);}
             try(var s=CaseDesk.Store.open(j)){check(s.snapshot().size()==2);check(s.snapshot().get(1).title().equals("after crash"));}catch(IOException e){throw new RuntimeException(e);}
         });
+        test("torn tail inside a multi-byte character is dropped",()->{
+            Path j=dir.resolve("torn-utf8.jsonl");
+            try(var s=CaseDesk.Store.open(j)){s.create("a","caf\u00e9 kept",2);}catch(IOException e){throw new RuntimeException(e);}
+            // Simulate a crash after the first of the two bytes that encode the e-acute in "caf\u00e9".
+            byte[] torn="{\"op\":\"create\",\"id\":2,\"key\":\"b\",\"title\":\"caf".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] withPartial=Arrays.copyOf(torn,torn.length+1);withPartial[torn.length]=(byte)0xC3;
+            try{Files.write(j,withPartial,java.nio.file.StandardOpenOption.APPEND);}catch(IOException e){throw new RuntimeException(e);}
+            try(var s=CaseDesk.Store.open(j)){check(s.snapshot().size()==1);check(s.snapshot().get(0).title().equals("caf\u00e9 kept"));check(s.create("b","after crash",4).id()==2);}catch(IOException e){throw new RuntimeException(e);}
+            try{check(Files.readAllLines(j).size()==2);}catch(IOException e){throw new RuntimeException(e);}
+            // Invalid bytes in a complete line are corruption, not a torn tail, and must still fail startup.
+            Path k=dir.resolve("bad-utf8.jsonl");
+            byte[] line="{\"op\":\"create\",\"id\":1,\"key\":\"a\",\"title\":\"x\",\"priority\":1}\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] broken=Arrays.copyOf(line,line.length);broken[line.length-5]=(byte)0xC3;
+            try{Files.write(k,broken);}catch(IOException e){throw new RuntimeException(e);}
+            try{CaseDesk.Store.open(k).close();throw new AssertionError("expected startup failure");}catch(IOException expected){check(expected.getMessage().contains("invalid UTF-8"));}
+        });
         test("corrupt middle line fails fast",()->{
             Path j=dir.resolve("corrupt.jsonl");
             try{Files.writeString(j,"{\"op\":\"create\",\"id\":1,\"key\":\"a\",\"title\":\"ok\",\"priority\":1}\nnot json\n{\"op\":\"claim\",\"id\":1}\n");}catch(IOException e){throw new RuntimeException(e);}
